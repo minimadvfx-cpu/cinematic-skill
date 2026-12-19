@@ -72,6 +72,8 @@ Stop for the user's approval at the four gates (marked **Gate**).
 10. **Sound.** Run `render.py --cues`, then `build_sfx.py`, then `mix_soundtrack.py`, adding a score if wanted. Read `references/sound.md`.
 11. **Finish.** Do the full render, then `burn_captions.py` and the SRT. Read `references/performance.md` before rendering at 1440p or 4K. Hand over `credits.md` with the film.
 
+For a Hindi (Devanagari) film or a 9:16 Instagram Reel / Shorts cut, read `references/hindi.md`: `new_project.py --hindi` and `render.py --scene scene_reel.py --size 1080x1920`.
+
 ## Self-review, every time
 
 Look at the stills before you claim anything works. These are the mistakes that showed up, every one in a real render:

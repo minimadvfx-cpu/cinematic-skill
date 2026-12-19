@@ -63,6 +63,14 @@ if "skia" in mods:
 voice = "say" if shutil.which("say") else "espeak-ng" if shutil.which("espeak-ng") else None
 line("ok" if voice else "--", f"scratch voice: {voice}" if voice else "no local voice for scratch tracks",
      "" if voice else "optional: apt install espeak-ng, or use any TTS and save takes as WAV")
+try:
+    from engine import resolve_deva_typeface
+    _desc = resolve_deva_typeface("label")[1]
+    _ok = not _desc.startswith(("none", "system fallback"))
+    line("ok" if _ok else "--", f"Devanagari (Hindi) font: {_desc}",
+         "" if _ok else "only for Hindi films: apt install fonts-noto-core, or drop fonts/<role>_deva.ttf in the project")
+except ImportError:
+    pass
 
 sys.path.insert(0, str(HERE))
 try:

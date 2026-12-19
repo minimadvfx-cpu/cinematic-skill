@@ -6,6 +6,7 @@
   python3 render.py --project my-film --cues                                   # sfx_cues.json for build_sfx.py
   python3 render.py --project my-film --t0 0 --t1 30 --size 1280x720 --out out/draft.mp4 --audio audio/narration.m4a
   python3 render.py --project my-film --size 1920x1080 --out out/final.mp4 --audio audio/mix.m4a
+  python3 render.py --project my-film --scene scene_reel.py --size 1080x1920 --out out/reel.mp4 --audio audio/mix.m4a   # 9:16
 
 Each worker builds the film, renders a contiguous range of frames and pipes raw RGB into its own
 ffmpeg; the chunks are joined losslessly, then the soundtrack is muxed. --workers defaults to what
@@ -26,8 +27,8 @@ HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 
-def load_scene(project):
-    path = pathlib.Path(project) / "scene.py"
+def load_scene(project, scene="scene.py"):
+    path = pathlib.Path(project) / scene
     if not path.exists():
         sys.exit(f"{path} not found (new_project.py makes one)")
     spec = importlib.util.spec_from_file_location("scene", path)
@@ -37,11 +38,11 @@ def load_scene(project):
     return mod
 
 
-def make(project, size):
+def make(project, size, scene="scene.py"):
     from engine import Doc, Renderer
     w, h = map(int, size.lower().split("x"))
     doc = Doc(project)
-    film = load_scene(project).build_film(doc)
+    film = load_scene(project, scene).build_film(doc)
     return film, Renderer(film, w, h, doc), doc
 
 
@@ -70,8 +71,8 @@ def encoder_args(w, crf):
 
 
 def worker(args):
-    project, size, f0, f1, out, crf = args
-    film, r, _ = make(project, size)
+    project, size, f0, f1, out, crf, scene = args
+    film, r, _ = make(project, size, scene)
     ff = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{r.W}x{r.H}",
                            "-r", str(film.fps), "-i", "-", *encoder_args(r.W, crf), str(out)], stdin=subprocess.PIPE)
     t0 = time.time()
@@ -96,12 +97,13 @@ def main():
     ap.add_argument("--workers", type=int, default=0, help="0 = as many as fit in memory")
     ap.add_argument("--crf", type=int, default=16)
     ap.add_argument("--cues", action="store_true")
+    ap.add_argument("--scene", default="scene.py", help="scene file in the project, e.g. scene_reel.py for a 9:16 cut")
     a = ap.parse_args()
     proj = pathlib.Path(a.project).resolve()
 
     if a.cues:
         from engine import Doc
-        film = load_scene(proj).build_film(Doc(proj))
+        film = load_scene(proj, a.scene).build_film(Doc(proj))
         cues = film.all_cues()
         (proj / "sfx_cues.json").write_text(json.dumps({"duration": film.duration, "cues": cues, "room_tone": film.room_tone}, indent=1))
         kinds = {}
@@ -112,7 +114,7 @@ def main():
 
     if a.probe or a.strip:
         from PIL import Image
-        film, r, _ = make(proj, a.size)
+        film, r, _ = make(proj, a.size, a.scene)
         pdir = proj / "out" / "probe"; pdir.mkdir(parents=True, exist_ok=True)
         if a.probe:
             for ts in [float(x) for x in a.probe.split(",") if x.strip()]:
@@ -133,7 +135,7 @@ def main():
     if not a.out:
         sys.exit("--out is required for a video render (or use --probe, --strip, --cues)")
     from engine import Doc
-    film = load_scene(proj).build_film(Doc(proj))
+    film = load_scene(proj, a.scene).build_film(Doc(proj))
     fps = film.fps
     t1 = a.t1 if a.t1 is not None else film.duration
     f0, f1 = round(a.t0 * fps), round(t1 * fps)
@@ -144,7 +146,7 @@ def main():
     for old in work.glob("*.mp4"):
         old.unlink()
     bounds = [f0 + n * i // k for i in range(k + 1)]
-    jobs = [(str(proj), a.size, bounds[i], bounds[i + 1], work / f"c{i:03d}.mp4", a.crf) for i in range(k)]
+    jobs = [(str(proj), a.size, bounds[i], bounds[i + 1], work / f"c{i:03d}.mp4", a.crf, a.scene) for i in range(k)]
     print(f"rendering {n} frames ({n / fps:.1f}s) at {a.size} on {k} workers")
     t0 = time.time()
     with mp.get_context("spawn").Pool(k) as pool:
