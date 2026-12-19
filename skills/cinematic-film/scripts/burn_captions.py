@@ -6,7 +6,8 @@
 
 N workers each decode a time slice of the video, composite the caption layer onto the bottom
 quarter of each frame and encode; the slices are joined losslessly and the audio is muxed.
-Captions sit in the bottom 26% of the frame: keep big on-screen numbers out of that band.
+Captions sit in the bottom 26% of the frame (38% on a 9:16 frame, above the Reels buttons): keep big
+on-screen numbers out of that band.
 Styles: highlighter, clean, paper, redbar (see captions.py). The SRT uses sentence-sized chunks
 for players (upload it to YouTube with the clean, caption-free render).
 """
@@ -41,7 +42,7 @@ def worker(args):
     import numpy as np
     from captions import Captions
     cap = Captions(style, w, h, timing, fonts)
-    y0 = int(h * 0.74)
+    y0 = int(h * (0.62 if h > w else 0.74))     # tall frames: captions sit higher (captions.py lift)
     dec = subprocess.Popen(["ffmpeg", "-v", "error", "-ss", f"{f0 / fps:.4f}", "-i", str(video), "-frames:v", str(f1 - f0),
                             "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], stdout=subprocess.PIPE)
     enc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(fps), "-i", "-",

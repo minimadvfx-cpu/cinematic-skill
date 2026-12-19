@@ -24,7 +24,7 @@ def words_with_times(seg):
     disp = seg["caption"].replace('"', "").split()
     lens = []
     for w in disp:
-        letters = len(re.sub(r"[^A-Za-z]", "", w))
+        letters = len(re.sub(r"[^A-Za-z\u0900-\u0939\u093D-\u094C\u094E-\u0963\u0972-\u097F]", "", w))
         if re.search(r"\d", w):                      # 1929 is long when spoken ("nineteen twenty-nine")
             letters = max(letters, 6 * len(re.sub(r"[^0-9]", "", w)) // 2 + 4)
         lens.append(max(1, letters))
@@ -56,7 +56,10 @@ def chunks_for(timing, style):
 class Captions:
     def __init__(self, style, width, height, timing, fonts_dir=None):
         self.style, self.W, self.H = style, width, height
-        self.k = width / 1920.0
+        # type scales with the short side, so a 1080x1920 Reel gets the same size as 1080p; on a tall frame
+        # the captions sit higher, clear of the Reels/Shorts buttons and description over the bottom ~17%
+        self.k = min(width, height) / 1080.0
+        self.lift = 0.10 * height if height > width else 0.0
         self.res = Res(width / 3840.0, None, fonts_dir)
         self.chunks = chunks_for(timing, style)
         self.surface = skia.Surface.MakeRaster(skia.ImageInfo.Make(width, height, skia.ColorType.kRGBA_8888_ColorType, skia.AlphaType.kPremul_AlphaType))
@@ -82,11 +85,14 @@ class Captions:
         return txt.upper() if upper else txt
 
     def _highlighter(self, cv, c, t):
-        k = self.k; size = 66 * k; y = self.H * 0.897; f = "cond"
+        k = self.k; size = 66 * k; y = self.H * 0.897 - self.lift; f = "cond"
         words = [w.upper() for w, _ in c["words"]]
         gap = size * 0.28
         widths = [text_width(self.res, w, size, f, 0.03) for w in words]
         total = sum(widths) + gap * (len(words) - 1)
+        if total > self.W * 0.86:                    # a narrow frame: shrink the line to fit
+            fit = self.W * 0.86 / total; k *= fit; size *= fit; gap *= fit
+            widths = [w * fit for w in widths]; total *= fit
         x = self.W / 2 - total / 2
         a = ramp(t, c["t0"] - 0.05, 0.12)
         cur = max(i for i, (_, wt) in enumerate(c["words"]) if wt <= t + 0.02) if t >= c["words"][0][1] else 0
@@ -119,12 +125,12 @@ class Captions:
         if text_width(self.res, txt, size, f) > self.W * 0.7:
             ws = txt.split(); half = len(ws) // 2 + (len(ws) % 2)
             lines = [" ".join(ws[:half]), " ".join(ws[half:])]
-        y0 = self.H * 0.885 - (len(lines) - 1) * size * 1.25
+        y0 = self.H * 0.885 - self.lift - (len(lines) - 1) * size * 1.25
         for i, ln in enumerate(lines):
             y = y0 + i * size * 1.25
             cv.save(); cv.translate(0, 3 * k)
             tw = text_width(self.res, ln, size, f)
-            cv.drawString(ln, self.W / 2 - tw / 2, y, self.res.font(f, size), paint((0, 0, 0), 0.85 * a, blur=6 * k))
+            draw_text(cv, self.res, ln, self.W / 2 - tw / 2, y, size, f, p=paint((0, 0, 0), 0.85 * a, blur=6 * k))
             cv.restore()
             draw_text(cv, self.res, ln, self.W / 2, y, size, f, (252, 250, 245), a, 0.0, "center")
 
@@ -134,7 +140,7 @@ class Captions:
         tw = text_width(self.res, txt, size, f, 0.02)
         a = ramp(t, c["t0"] - 0.05, 0.12)
         W, H = tw + 64 * k, size * 1.75
-        cv.save(); cv.translate(self.W / 2, self.H * 0.865); cv.rotate(-0.8)
+        cv.save(); cv.translate(self.W / 2, self.H * 0.865 - self.lift); cv.rotate(-0.8)
         rng = np.random.default_rng(int(c["t0"] * 10))
         p = skia.Path(); n = 28
         p.moveTo(-W / 2, -H / 2)
@@ -155,7 +161,7 @@ class Captions:
         tw = text_width(self.res, txt, size, f, 0.04)
         u = ease_out_cubic(ramp(t, c["t0"] - 0.05, 0.22)); a = ramp(t, c["t0"] - 0.05, 0.08)
         W, H = tw + 50 * k, size * 1.22
-        x0, y0 = self.W / 2 - W / 2, self.H * 0.865 - H * 0.72
+        x0, y0 = self.W / 2 - W / 2, self.H * 0.865 - self.lift - H * 0.72
         cv.drawRect(skia.Rect.MakeXYWH(x0 + 6 * k, y0 + 8 * k, W * u, H), paint((0, 0, 0), 0.45 * a, blur=8 * k))
         cv.drawRect(skia.Rect.MakeXYWH(x0, y0, W * u, H), paint((176, 24, 20), 0.97 * a))
         cv.save(); cv.clipRect(skia.Rect.MakeXYWH(x0, y0, W * u, H))

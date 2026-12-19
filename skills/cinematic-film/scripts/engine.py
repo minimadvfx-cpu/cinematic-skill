@@ -50,6 +50,34 @@ FONT_ROLES = {
     "labelm": [("Avenir Next", 700), ("Montserrat", 600), ("Helvetica Neue", 500), ("Arial", 400), ("DejaVu Sans", 400)],
 }
 
+# Devanagari (Hindi, Marathi, Nepali) faces per role, used for any text with Devanagari letters. That text
+# is shaped (conjuncts, matras, reph) with Skia's paragraph layout instead of drawn glyph by glyph, which
+# breaks it. Drop <project>/fonts/<role>_deva.ttf to force a face. Noto: SIL Open Font License.
+DEVA_ROLES = {
+    "serif": [("Noto Serif Devanagari", 500), ("Tiro Devanagari Hindi", 400), ("Noto Sans Devanagari", 500)],
+    "mono": [("Noto Sans Devanagari", 700), ("Mukta", 700)],
+    "hand": [("Kalam", 400), ("Noto Sans Devanagari", 400)],
+    "cond": [("Noto Sans Devanagari", 800), ("Mukta", 800), ("Hind", 700)],
+    "label": [("Noto Sans Devanagari", 800), ("Mukta", 800), ("Hind", 700)],
+    "labelm": [("Noto Sans Devanagari", 500), ("Mukta", 500), ("Hind", 500)],
+}
+_COMPLEX = re.compile(r"[\u0900-\u097F\uA8E0-\uA8FF]")
+_JOINERS = {"\u094D", "\u200D", "\u200C"}
+
+
+def needs_shaping(text):
+    """True when text holds Devanagari, which must be shaped as a whole string."""
+    return bool(_COMPLEX.search(text))
+
+
+def cluster_end(text, n):
+    """Round a character count up to the end of the syllable it falls in, so reveal never splits a conjunct."""
+    import unicodedata
+    n = max(0, min(len(text), n))
+    while 0 < n < len(text) and (text[n - 1] in _JOINERS or unicodedata.category(text[n])[0] == "M" or text[n] in _JOINERS):
+        n += 1
+    return n
+
 # Looks: the board under everything plus the film finish. A scene picks one with Film(look=...).
 LOOKS = {
     # evidence wall: dark cork, warm grade (true stories, history, crime)
@@ -156,7 +184,7 @@ class Doc:
         """When `word` is spoken in line i, by its letter share of the line (pauses spread evenly).
         Search the SPOKEN text: "1929" is spoken "nineteen twenty-nine", so ask for "nineteen"."""
         vo = self.seg[i]["vo"]
-        letters = re.sub(r"[^a-z]", "", vo.lower())
+        letters = re.sub(r"[^A-Za-z\u0900-\u0939\u093D-\u094C\u094E-\u0963\u0972-\u097F]", "", vo.lower())
         idx, start = -1, 0
         for _ in range(nth + 1):
             idx = vo.lower().find(word.lower(), start); start = idx + 1
@@ -164,7 +192,7 @@ class Doc:
                 break
         if idx < 0:
             raise ValueError(f"{word!r} (occurrence {nth}) is not in the spoken text of line {i}: {vo!r}")
-        before = len(re.sub(r"[^a-z]", "", vo[:idx].lower()))
+        before = len(re.sub(r"[^A-Za-z\u0900-\u0939\u093D-\u094C\u094E-\u0963\u0972-\u097F]", "", vo[:idx].lower()))
         return self.L(i) + (self.E(i) - self.L(i)) * before / max(1, len(letters)) + 0.04
 
     def on(self, pr, fx, fy):
@@ -217,6 +245,23 @@ class Res:
             self.tf[name] = resolve_typeface(name, self.fonts_dir)[0]
         return self.tf[name]
 
+    def paragraph(self, text, size, name, paint_):
+        """A shaped, laid-out line of text: the role face for Latin, its Devanagari face for the rest."""
+        if "_fc" not in self.cache:
+            self.cache["_fc"] = (skia.textlayout.TypefaceFontProvider(), skia.textlayout.FontCollection(), set())
+            self.cache["_fc"][1].setDefaultFontManager(self.cache["_fc"][0])
+        prov, fc, have = self.cache["_fc"]
+        if name not in have:
+            prov.registerTypeface(self.typeface(name), f"role-{name}")
+            prov.registerTypeface(resolve_deva_typeface(name, self.fonts_dir)[0], f"deva-{name}")
+            have.add(name)
+        ts = skia.textlayout.TextStyle()
+        ts.setFontSize(size); ts.setFontFamilies([f"role-{name}", f"deva-{name}"]); ts.setForegroundPaint(paint_)
+        b = skia.textlayout.ParagraphBuilder.make(skia.textlayout.ParagraphStyle(), fc, skia.Unicode.ICU_Make())
+        b.pushStyle(ts); b.addText(text)
+        para = b.Build(); para.layout(1e6)
+        return para
+
     def wear(self):
         """Speckle mask that distresses type and stamps (alpha = where ink is knocked out)."""
         if "wear" not in self.imgs:
@@ -251,6 +296,26 @@ def resolve_typeface(role, fonts_dir=None):
     return tf, f"system default ({tf.getFamilyName() if tf else '?'}): install one of {[f for f, _ in FONT_ROLES.get(role, [])][:3]}"
 
 
+def resolve_deva_typeface(role, fonts_dir=None):
+    """(typeface, description) for a role's Devanagari face: fonts/<role>_deva.ttf, then DEVA_ROLES."""
+    if fonts_dir:
+        for ext in (".ttf", ".otf"):
+            p = pathlib.Path(fonts_dir) / f"{role}_deva{ext}"
+            if p.exists():
+                tf = skia.Typeface.MakeFromFile(str(p))
+                if tf:
+                    return tf, f"{p.name} (project file)"
+    mgr = skia.FontMgr.RefDefault()
+    for fam, weight in DEVA_ROLES.get(role, DEVA_ROLES["labelm"]):
+        tf = mgr.matchFamilyStyle(fam, skia.FontStyle(weight, 5, skia.FontStyle.kUpright_Slant))
+        if tf is not None and tf.getFamilyName().lower() == fam.lower():
+            return tf, f"{fam} {weight}"
+    tf = mgr.matchFamilyStyleCharacter("", skia.FontStyle(), ["hi"], ord("\u0915"))
+    if tf is not None:
+        return tf, f"system fallback ({tf.getFamilyName()}): install Noto Sans Devanagari"
+    return resolve_typeface(role, fonts_dir)[0], "none: install Noto Sans Devanagari (fonts-noto-core)"
+
+
 SAMPLING = skia.SamplingOptions(skia.FilterMode.kLinear, skia.MipmapMode.kLinear)
 
 
@@ -268,14 +333,26 @@ def paint(rgb=(0, 0, 0), a=1.0, stroke=None, blur=None, aa=True):
     return p
 
 
-def draw_text(c, res, text, x, y, size, font="serif", rgb=CREAM, a=1.0, track=0.0, align="left", reveal=None):
-    """Draw text with letter tracking (em fraction). reveal=n draws only the first n characters."""
+def draw_text(c, res, text, x, y, size, font="serif", rgb=CREAM, a=1.0, track=0.0, align="left", reveal=None, p=None):
+    """Draw text with letter tracking (em fraction). reveal=n draws only the first n characters.
+    Devanagari text is shaped whole and drawn without tracking; reveal rounds to whole syllables."""
+    if needs_shaping(text):
+        para = res.paragraph(text, size, font, p or paint(rgb, a))
+        total = para.LongestLine
+        x0 = x - total / 2 if align == "center" else x - total if align == "right" else x
+        n = len(text) if reveal is None else cluster_end(text, int(reveal))
+        if n >= len(text):
+            para.paint(c, x0, y - para.AlphabeticBaseline)
+        elif n > 0:
+            part = res.paragraph(text[:n], size, font, p or paint(rgb, a))
+            part.paint(c, x0, y - part.AlphabeticBaseline)
+        return total
     f = res.font(font, size)
     widths = f.getWidths(f.textToGlyphs(text))
     gap = track * size
     total = sum(widths) + gap * (len(text) - 1)
     x0 = x - total / 2 if align == "center" else x - total if align == "right" else x
-    p = paint(rgb, a)
+    p = p or paint(rgb, a)
     n = len(text) if reveal is None else int(reveal)
     cx = x0
     for i, ch in enumerate(text):
@@ -287,6 +364,8 @@ def draw_text(c, res, text, x, y, size, font="serif", rgb=CREAM, a=1.0, track=0.
 
 
 def text_width(res, text, size, font="serif", track=0.0):
+    if needs_shaping(text):
+        return res.paragraph(text, size, font, paint()).LongestLine
     f = res.font(font, size)
     return sum(f.getWidths(f.textToGlyphs(text))) + track * size * (len(text) - 1)
 
